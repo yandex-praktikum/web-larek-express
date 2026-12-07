@@ -1,40 +1,90 @@
-name: Tests 13 sprint
+name: WebLarek sprint 14
 
 on:
   push:
-    branches:
-      - '**'
-    tags:
-      - '**'
+    branches: [main, admin]
+    tags: ['**']
+  pull_request:
+    branches: [main, admin]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Вариант проекта
+        type: choice
+        options: [base, admin]
+        required: true
+
+permissions:
+  contents: read
+
 env:
   DIR_TESTS: /tmp/tests-web-larek-express
-  REP_TESTS: https://github.com/Yandex-Practicum/tests-web-larek-express.git
+  REP_TESTS: https://git.sourcecraft.dev/practicum/tests-web-larek-express.git
+  TESTS_REVISION: 140d71abcd95a83bcb71a7998181476b5f8126d6
+  DEFAULT_MODE: admin
+
 jobs:
-  test_backend:
+  checks:
+    name: WebLarek / ${{ matrix.suite }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [structure, api]
     steps:
-    - name: Set up GitHub Actions
-      uses: actions/checkout@v4
-    - name: Use Node.js 18.x
-      uses: actions/setup-node@v4
-      with:
-        node-version: 18.x
-    - name: Get testing lib
-      run: set -eu && git clone --depth 1 $REP_TESTS $DIR_TESTS
-    - name: Run tests
-      run: bash $DIR_TESTS/bin/backend.sh
-  test_endpoints:
-    runs-on: ubuntu-latest
-    steps:
-    - name: Set up GitHub Actions
-      uses: actions/checkout@v4
-    - name: Use Node.js 18.x
-      uses: actions/setup-node@v4
-      with:
-        node-version: 18.x
-    - name: Get testing lib
-      run: set -eu && git clone --depth 1 $REP_TESTS $DIR_TESTS
-    - name: Start project
-      run: bash $DIR_TESTS/bin/start_project.sh
-    - name: Run tests
-      run: bash $DIR_TESTS/bin/endpoints.sh
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.5'
+      - name: Choose project mode
+        id: project
+        shell: bash
+        env:
+          EXPLICIT_MODE: ${{ inputs.mode || vars.WEBLAREK_MODE }}
+          TARGET_BRANCH: ${{ github.base_ref || github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          set -euo pipefail
+          mode="$EXPLICIT_MODE"
+          if [[ -z "$mode" ]]; then
+            if [[ "$REF_TYPE" == tag ]]; then
+              mode="$DEFAULT_MODE"
+            else
+              case "$TARGET_BRANCH" in
+                main) mode=base ;;
+                admin) mode=admin ;;
+              esac
+            fi
+          fi
+          case "$mode" in
+            base|admin) ;;
+            *)
+              echo "::error::Set WEBLAREK_MODE to base or admin."
+              exit 1
+              ;;
+          esac
+          printf 'mode=%s\n' "$mode" >> "$GITHUB_OUTPUT"
+          printf 'Target: %s\nPlaywright project: %s\nTests revision: %s\n' "$TARGET_BRANCH" "$mode" "$TESTS_REVISION"
+      - name: Check out pinned tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init "$DIR_TESTS"
+          git -C "$DIR_TESTS" fetch --no-tags --depth=1 "$REP_TESTS" "$TESTS_REVISION"
+          git -C "$DIR_TESTS" checkout --detach FETCH_HEAD
+          test "$(git -C "$DIR_TESTS" rev-parse HEAD)" = "$TESTS_REVISION"
+      - name: Check project structure and run ESLint
+        if: matrix.suite == 'structure'
+        env:
+          WEBLAREK_LINT_CONFIG: flat
+        run: bash "$DIR_TESTS/bin/backend.sh"
+      - name: Start project
+        if: matrix.suite == 'api'
+        run: bash "$DIR_TESTS/bin/start_project.sh"
+      - name: Run Playwright API checks
+        if: matrix.suite == 'api'
+        env:
+          WEBLAREK_MODE: ${{ steps.project.outputs.mode }}
+        run: bash "$DIR_TESTS/bin/endpoints.sh" --project="$WEBLAREK_MODE"
